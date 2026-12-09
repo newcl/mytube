@@ -115,5 +115,7 @@ The same executable provides:
 browser-cookie configuration, ffmpeg/ffprobe, and JavaScript runtime without
 printing secrets.
 
-On macOS, Homebrew owns yt-dlp updates. Run `brew upgrade yt-dlp`, then restart
-MyTube so `doctor` and the startup log confirm the selected version.
+On macOS, Homebrew manages yt-dlp updates. The worker launches the configured
+executable for each download, so new jobs pick up upgrades without a service
+restart. See the [macOS deployment guide](deploy-mac.md#yt-dlp-updates) for the
+daily upgrade job and version checks.

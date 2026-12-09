@@ -93,18 +93,40 @@ Run diagnostics manually:
 
 ## yt-dlp updates
 
-Homebrew manages yt-dlp independently of MyTube:
+The native installer sets `MYTUBE_YTDLP_PATH` to `/opt/homebrew/bin/yt-dlp`
+in `mytube.env`. MyTube launches yt-dlp for each download, so new jobs pick up
+Homebrew upgrades without a server restart.
+
+### Daily upgrades
+
+The MyTube Mac uses the [Homebrew Autoupdate extension](https://github.com/DomT4/homebrew-autoupdate)
+to check for yt-dlp upgrades every day at 4:00 a.m. Mac local time. The user
+LaunchAgent targets yt-dlp and sends notifications only on failure. Homebrew can
+also upgrade dependencies as needed.
+
+To recreate the job, run these commands as the macOS user who runs MyTube:
 
 ```bash
-bash scripts/install-native-macos.sh yt-dlp-status
-brew upgrade yt-dlp
-bash scripts/install-native-macos.sh restart
+brew tap domt4/autoupdate
+brew trust --command domt4/autoupdate/autoupdate
+brew autoupdate start 04:00 --upgrade --only=yt-dlp --notify-on-error
+```
+
+Check the schedule and recent runs, then confirm the version MyTube is configured
+to use:
+
+```bash
+brew autoupdate status
+brew autoupdate logs --lines=20
 bash scripts/install-native-macos.sh yt-dlp-status
 ```
 
-The installer requires `/opt/homebrew/bin/yt-dlp` and records that exact path
-in `mytube.env`. This avoids the roughly ten-second startup cost observed with
-the official standalone macOS executable.
+### Manual upgrade
+
+```bash
+brew upgrade yt-dlp
+bash scripts/install-native-macos.sh yt-dlp-status
+```
 
 ## Browser authentication
 

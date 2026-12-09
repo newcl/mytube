@@ -1,0 +1,47 @@
+:has(> .mytube-queue-position-parent) {
+  position: relative;
+}
+
+.mytube-queue-button {
+  position: absolute;
+  z-index: 10;
+  inset-block-start: 8px;
+  inset-inline-start: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: 36px;
+  min-width: 76px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  border-radius: 8px;
+  background: #171717;
+  color: #fff;
+  font: 700 13px/1.2 Roboto, Arial, sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.mytube-queue-button:hover,
+.mytube-queue-button:focus-visible {
+  background: #363636;
+}
+
+.mytube-queue-button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.mytube-queue-button[aria-disabled="true"] {
+  cursor: default;
+}
+
+.mytube-queue-button[data-state="success"] {
+  background: #166534;
+}
+
+.mytube-queue-button[data-state="error"] {
+  background: #a21b23;
+}
