@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Plus, Search, ClipboardPaste, Captions, CaptionsOff, MoreHorizontal, Play, Trash2, ListPlus, ExternalLink, Copy, Info, ListMusic, X, CheckSquare, Settings, RefreshCw, Clock, PictureInPicture2, SkipBack, SkipForward, RotateCcw } from 'lucide-react';
 import QRCode from 'qrcode';
-import { listJobs, listAllJobs, createJob, retryJob, deleteJob, type Job, searchSubtitles, type SubtitleSearchResult, createMobilePairing, listMobileDevices, revokeMobileDevice, type MobileDevice } from '../api';
+import { listJobs, listAllJobs, createJob, retryJob, deleteJob, deleteJobs, type Job, searchSubtitles, type SubtitleSearchResult, createMobilePairing, listMobileDevices, revokeMobileDevice, type MobileDevice } from '../api';
 import {
   fileUrl,
   fileZipDownloadUrl,
@@ -49,6 +49,10 @@ import {
 } from '../components/ui/popover';
 
 const BACKGROUND_PLAYBACK_WARNING = 'Chrome stopped playback while the iPhone was locked. Resume playback, then tap Background before locking the screen.';
+
+function isDeletableJob(job: Job): boolean {
+  return job.status === 'completed' || job.status === 'failed';
+}
 
 function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
@@ -1316,6 +1320,7 @@ export default function HomePage() {
   const playlistStartTimeRef = useRef<number>(0);
   const playlistInitializedRef = useRef(false);
   const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jobsRequestId = useRef(0);
   const [pageVisibility, setPageVisibility] = useState<DocumentVisibilityState>(
     () => document.visibilityState,
   );
@@ -1324,6 +1329,7 @@ export default function HomePage() {
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   // Delete before date
   const [beforeDate, setBeforeDate] = useState('');
@@ -1359,12 +1365,13 @@ export default function HomePage() {
   }
 
   const fetchJobs = useCallback(async () => {
+    const requestId = ++jobsRequestId.current;
     try {
       const [completed, active] = await Promise.all([
         listAllJobs('completed'),
         listJobs(200, 'active'),
       ]);
-      setJobs([...active, ...completed]);
+      if (requestId === jobsRequestId.current) setJobs([...active, ...completed]);
     } catch {
       // silently ignore poll errors
     }
@@ -1656,8 +1663,7 @@ export default function HomePage() {
   }
 
   function handleToggleSelect(id: number) {
-    const job = jobs.find(item => item.id === id);
-    if (!job || job.status === 'queued' || job.status === 'downloading') return;
+    if (bulkDeleting) return;
     setSelected(prev => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -1667,31 +1673,37 @@ export default function HomePage() {
   }
 
   async function handleBulkDelete() {
-    if (selected.size === 0) return;
-    if (!confirm(`Delete ${selected.size} selected video${selected.size !== 1 ? 's' : ''}?`)) return;
+    if (bulkDeleting || selectedIds.length === 0) return;
+    if (!confirm(`Delete ${selectedIds.length} selected video${selectedIds.length !== 1 ? 's' : ''}?`)) return;
+    if (await deleteAndUpdateJobs(selectedIds)) exitSelectMode();
+  }
+
+  async function deleteAndUpdateJobs(ids: number[]): Promise<boolean> {
     setBulkDeleting(true);
-    const ids = Array.from(selected).filter(id => {
-      const job = jobs.find(item => item.id === id);
-      return job && job.status !== 'queued' && job.status !== 'downloading';
-    });
-    if (ids.length === 0) {
-      exitSelectMode();
-      return;
+    setDeleteError('');
+    try {
+      const deleted = await deleteJobs(ids);
+      // Discard any list response that may still contain deleted jobs.
+      jobsRequestId.current++;
+      setJobs(prev => prev.filter(job => !deleted.has(job.id)));
+      setSelected(prev => new Set([...prev].filter(id => !deleted.has(id))));
+      const failedCount = ids.length - deleted.size;
+      if (failedCount > 0) {
+        setDeleteError(`Could not delete ${failedCount} video${failedCount === 1 ? '' : 's'}. Please try again.`);
+      }
+      return failedCount === 0;
+    } finally {
+      setBulkDeleting(false);
     }
-    await Promise.all(ids.map(id => deleteJob(id).catch(() => {})));
-    setJobs(prev => prev.filter(j => !ids.includes(j.id)));
-    exitSelectMode();
-    setBulkDeleting(false);
   }
 
   async function handleDeleteBefore() {
-    if (!beforeDate) return;
+    if (!beforeDate || bulkDeleting) return;
     // Add 1 day to make the date inclusive (delete on or before the chosen day)
     const cutoff = new Date(beforeDate);
     cutoff.setDate(cutoff.getDate() + 1);
     const toDelete = jobs.filter(j =>
-      j.status !== 'queued' &&
-      j.status !== 'downloading' &&
+      isDeletableJob(j) &&
       new Date(j.created_at) < cutoff
     );
     if (toDelete.length === 0) {
@@ -1699,9 +1711,7 @@ export default function HomePage() {
       return;
     }
     if (!confirm(`Delete ${toDelete.length} video${toDelete.length !== 1 ? 's' : ''} created on or before ${beforeDate}?`)) return;
-    await Promise.all(toDelete.map(j => deleteJob(j.id).catch(() => {})));
-    setJobs(prev => prev.filter(j => !toDelete.some(d => d.id === j.id)));
-    setBeforeDate('');
+    if (await deleteAndUpdateJobs(toDelete.map(job => job.id))) setBeforeDate('');
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -1730,6 +1740,8 @@ export default function HomePage() {
       const direction = librarySort.endsWith('_new') ? -1 : 1;
       return direction * aDate.localeCompare(bDate);
     });
+  const selectableJobs = displayedJobs.filter(isDeletableJob);
+  const selectedIds = selectableJobs.filter(job => selected.has(job.id)).map(job => job.id);
   const playlistPlaybackState = getPlaylistPlaybackState(playlist, playlistIndex, isPlaylistItemPlayable);
   const playlistPlayerContext: PlaylistPlayerContext | undefined = playlistPlaybackState ? {
     position: playlistPlaybackState.position,
@@ -1774,7 +1786,15 @@ export default function HomePage() {
             </label>
             <label className="text-xs text-muted-foreground">
               Uploader
-              <select value={uploaderFilter} onChange={(e) => setUploaderFilter(e.target.value)} className="mt-1 h-9 w-full rounded-md border bg-background px-2 text-sm text-foreground">
+              <select
+                value={uploaderFilter}
+                disabled={bulkDeleting}
+                onChange={(e) => {
+                  setUploaderFilter(e.target.value);
+                  exitSelectMode();
+                }}
+                className="mt-1 h-9 w-full rounded-md border bg-background px-2 text-sm text-foreground"
+              >
                 <option value="">All uploaders ({libraryJobs.length})</option>
                 {uploaderOptions.map((uploader) => <option key={uploader} value={uploader}>{uploader}</option>)}
               </select>
@@ -1806,8 +1826,8 @@ export default function HomePage() {
             >
               <Search className="w-4 h-4" />
             </Button>
-            {jobs.some((j) => j.status === 'completed') && (
-              <Button size="sm" variant="outline" className="h-8 w-8 p-0" onClick={() => setSelectMode(true)} title="Select videos">
+            {selectableJobs.length > 0 && (
+              <Button size="sm" variant="outline" className="h-8 w-8 p-0" disabled={bulkDeleting} onClick={() => setSelectMode(true)} title="Select videos">
                 <CheckSquare className="w-4 h-4" />
               </Button>
             )}
@@ -1834,16 +1854,17 @@ export default function HomePage() {
                       <input
                         type="date"
                         value={beforeDate}
+                        disabled={bulkDeleting}
                         onChange={e => setBeforeDate(e.target.value)}
                         className="text-sm border rounded px-2 py-1 bg-background h-8"
                       />
                       <Button
                         size="sm"
                         variant="destructive"
-                        disabled={!beforeDate}
+                        disabled={!beforeDate || bulkDeleting}
                         onClick={handleDeleteBefore}
                       >
-                        Delete
+                        {bulkDeleting ? 'Deleting…' : 'Delete'}
                       </Button>
                     </div>
                   </PopoverContent>
@@ -1854,24 +1875,21 @@ export default function HomePage() {
         ) : (
           <div className="flex flex-wrap gap-1.5 mb-4">
             <Button size="sm" variant="outline"
-              onClick={() => setSelected(new Set(
-                jobs
-                  .filter(j => j.status !== 'queued' && j.status !== 'downloading')
-                  .map(j => j.id)
-              ))}>
+              onClick={() => setSelected(new Set(selectableJobs.map(job => job.id)))}
+              disabled={selectableJobs.length === 0 || bulkDeleting}>
               Select All
             </Button>
             <Button size="sm" variant="outline"
               onClick={() => setSelected(new Set())}
-              disabled={selected.size === 0}>
+              disabled={selectedIds.length === 0 || bulkDeleting}>
               Deselect All
             </Button>
             <Button size="sm" variant="destructive"
               onClick={handleBulkDelete}
-              disabled={selected.size === 0 || bulkDeleting}>
-              {bulkDeleting ? '…' : `Delete (${selected.size})`}
+              disabled={selectedIds.length === 0 || bulkDeleting}>
+              {bulkDeleting ? 'Deleting…' : `Delete (${selectedIds.length})`}
             </Button>
-            <Button size="sm" variant="outline" onClick={exitSelectMode}>Cancel</Button>
+            <Button size="sm" variant="outline" disabled={bulkDeleting} onClick={exitSelectMode}>Cancel</Button>
           </div>
         )}
 
@@ -1892,6 +1910,7 @@ export default function HomePage() {
           </form>
         )}
         {error && <p className="text-sm text-destructive mb-4">{error}</p>}
+        {deleteError && <p role="alert" className="text-sm text-destructive mb-4">{deleteError}</p>}
 
         {/* Subtitle search (collapsible) */}
         {showSubSearch && (
@@ -1948,7 +1967,12 @@ export default function HomePage() {
           <button
             role="tab"
             aria-selected={jobView === 'library'}
-            onClick={() => setJobView('library')}
+            disabled={bulkDeleting}
+            onClick={() => {
+              if (jobView === 'library') return;
+              setJobView('library');
+              exitSelectMode();
+            }}
             className={`flex-1 rounded-md px-3 py-2 transition-colors ${jobView === 'library' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:bg-muted'}`}
           >
             Library <span className="ml-1 opacity-70">{libraryJobs.length}</span>
@@ -1956,7 +1980,12 @@ export default function HomePage() {
           <button
             role="tab"
             aria-selected={jobView === 'queue'}
-            onClick={() => setJobView('queue')}
+            disabled={bulkDeleting}
+            onClick={() => {
+              if (jobView === 'queue') return;
+              setJobView('queue');
+              exitSelectMode();
+            }}
             className={`flex-1 rounded-md px-3 py-2 transition-colors ${jobView === 'queue' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:bg-muted'}`}
           >
             Queue <span className="ml-1 opacity-70">{queueJobs.length}</span>
@@ -1981,8 +2010,8 @@ export default function HomePage() {
               onDeleted={(id) => setJobs(prev => prev.filter(j => j.id !== id))}
               onAddToPlaylist={handleAddJobToPlaylist}
               isInPlaylist={playlist.some((item) => item.jobId === j.id || item.url === j.url)}
-              selectMode={selectMode && j.status !== 'queued' && j.status !== 'downloading'}
-              selected={selected.has(j.id) && j.status !== 'queued' && j.status !== 'downloading'}
+              selectMode={selectMode && isDeletableJob(j)}
+              selected={selected.has(j.id) && isDeletableJob(j)}
               onToggleSelect={() => handleToggleSelect(j.id)}
             />
           ))

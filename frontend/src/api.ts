@@ -111,7 +111,22 @@ export async function getJobLog(id: number): Promise<string> {
 
 export async function deleteJob(id: number): Promise<void> {
   const res = await apiFetch(`/api/jobs/${id}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error(`${res.status}`);
+  if (res.status !== 204 && res.status !== 404) throw new Error(`${res.status}`);
+}
+
+const DELETE_BATCH_SIZE = 4;
+
+export async function deleteJobs(ids: number[]): Promise<Set<number>> {
+  const deleted = new Set<number>();
+  for (let offset = 0; offset < ids.length; offset += DELETE_BATCH_SIZE) {
+    const batch = ids.slice(offset, offset + DELETE_BATCH_SIZE);
+    // Bound the number of requests queued at the proxy and SQLite writer.
+    const results = await Promise.allSettled(batch.map((id) => deleteJob(id)));
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled') deleted.add(batch[index]);
+    });
+  }
+  return deleted;
 }
 
 export async function createMobilePairing(): Promise<MobilePairing> {
