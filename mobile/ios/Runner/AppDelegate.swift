@@ -52,18 +52,16 @@ import UIKit
       let title    = args["title"]     as? String ?? "Mytube"
       let position = args["position"]  as? Double ?? 0
       let duration = args["duration"]  as? Double ?? 0
-      let isPlaying = args["isPlaying"] as? Bool ?? false
-      let hasNext = args["hasNext"] as? Bool ?? false
-      let hasPrevious = args["hasPrevious"] as? Bool ?? false
+      let rate = args["rate"] as? Double ?? 0
       let commandCenter = MPRemoteCommandCenter.shared()
-      commandCenter.nextTrackCommand.isEnabled = hasNext
-      commandCenter.previousTrackCommand.isEnabled = hasPrevious
+      commandCenter.skipForwardCommand.isEnabled = duration > 0
+      commandCenter.skipBackwardCommand.isEnabled = duration > 0
       var info: [String: Any] = [
         MPMediaItemPropertyTitle:                  title,
         MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
-        MPNowPlayingInfoPropertyPlaybackRate:       isPlaying ? 1.0 : 0.0,
+        MPNowPlayingInfoPropertyPlaybackRate:       rate,
         MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
-        MPMediaItemPropertyMediaType:              MPMediaType.anyVideo.rawValue,
+        MPNowPlayingInfoPropertyMediaType:          MPNowPlayingInfoMediaType.video.rawValue,
       ]
       if duration > 0 {
         info[MPMediaItemPropertyPlaybackDuration] = duration
@@ -72,8 +70,8 @@ import UIKit
       result(nil)
     case "clear":
       MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-      MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = false
-      MPRemoteCommandCenter.shared().previousTrackCommand.isEnabled = false
+      MPRemoteCommandCenter.shared().skipForwardCommand.isEnabled = false
+      MPRemoteCommandCenter.shared().skipBackwardCommand.isEnabled = false
       result(nil)
     default:
       result(FlutterMethodNotImplemented)
@@ -134,6 +132,10 @@ import UIKit
     center.changePlaybackPositionCommand.isEnabled = true
     center.nextTrackCommand.isEnabled = false
     center.previousTrackCommand.isEnabled = false
+    center.skipForwardCommand.isEnabled = false
+    center.skipBackwardCommand.isEnabled = false
+    center.skipForwardCommand.preferredIntervals = [10]
+    center.skipBackwardCommand.preferredIntervals = [10]
 
     center.playCommand.addTarget { [weak self] _ in
       self?.nowPlayingChannel?.invokeMethod("play", arguments: nil)
@@ -154,12 +156,14 @@ import UIKit
       }
       return .success
     }
-    center.nextTrackCommand.addTarget { [weak self] _ in
-      self?.nowPlayingChannel?.invokeMethod("nextTrack", arguments: nil)
+    center.skipForwardCommand.addTarget { [weak self] event in
+      guard let skip = event as? MPSkipIntervalCommandEvent else { return .commandFailed }
+      self?.nowPlayingChannel?.invokeMethod("skipBy", arguments: skip.interval)
       return .success
     }
-    center.previousTrackCommand.addTarget { [weak self] _ in
-      self?.nowPlayingChannel?.invokeMethod("previousTrack", arguments: nil)
+    center.skipBackwardCommand.addTarget { [weak self] event in
+      guard let skip = event as? MPSkipIntervalCommandEvent else { return .commandFailed }
+      self?.nowPlayingChannel?.invokeMethod("skipBy", arguments: -skip.interval)
       return .success
     }
   }

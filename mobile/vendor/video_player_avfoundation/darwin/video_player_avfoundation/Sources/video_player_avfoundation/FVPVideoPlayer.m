@@ -11,8 +11,12 @@
 
 static void *timeRangeContext = &timeRangeContext;
 static void *statusContext = &statusContext;
+#if TARGET_OS_IOS
+static void *timeControlStatusContext = &timeControlStatusContext;
+#else
 static void *playbackLikelyToKeepUpContext = &playbackLikelyToKeepUpContext;
 static void *rateContext = &rateContext;
+#endif
 
 /// Registers KVO observers on 'object' for each entry in 'observations', which must be a
 /// dictionary mapping KVO keys to NSValue-wrapped context pointers.
@@ -52,7 +56,11 @@ static void FVPRemoveKeyValueObservers(NSObject *observer,
 /// should be set for AVPlayer instances.
 static NSDictionary<NSString *, NSValue *> *FVPGetPlayerObservations(void) {
   return @{
+#if TARGET_OS_IOS
+    @"timeControlStatus" : [NSValue valueWithPointer:timeControlStatusContext],
+#else
     @"rate" : [NSValue valueWithPointer:rateContext],
+#endif
   };
 }
 
@@ -62,7 +70,9 @@ static NSDictionary<NSString *, NSValue *> *FVPGetPlayerItemObservations(void) {
   return @{
     @"loadedTimeRanges" : [NSValue valueWithPointer:timeRangeContext],
     @"status" : [NSValue valueWithPointer:statusContext],
+#if !TARGET_OS_IOS
     @"playbackLikelyToKeepUp" : [NSValue valueWithPointer:playbackLikelyToKeepUpContext],
+#endif
   };
 }
 
@@ -137,6 +147,7 @@ static NSDictionary<NSString *, NSValue *> *FVPGetPlayerItemObservations(void) {
 
   _player = [avFactory playerWithPlayerItem:item];
 #if TARGET_OS_IOS
+  _player.automaticallyWaitsToMinimizeStalling = YES;
   // Mytube is a background-media app. Leaving this on AVPlayer's automatic
   // policy lets iOS decide to pause audiovisual playback when the scene moves
   // to the background. Make the app's intent explicit; the audio background
@@ -294,6 +305,18 @@ NS_INLINE CGFloat radiansToDegrees(CGFloat radians) {
   } else if (context == statusContext) {
     AVPlayerItem *item = (AVPlayerItem *)object;
     [self reportStatusForPlayerItem:item];
+#if TARGET_OS_IOS
+  } else if (context == timeControlStatusContext) {
+    // A waiting player still intends to play. AVPlayer resumes it as data
+    // arrives, so do not reset the playback rate on buffer availability changes.
+    AVPlayerTimeControlStatus status = _player.timeControlStatus;
+    [self.eventListener videoPlayerDidSetPlaying:status != AVPlayerTimeControlStatusPaused];
+    if (status == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate) {
+      [self.eventListener videoPlayerDidStartBuffering];
+    } else {
+      [self.eventListener videoPlayerDidEndBuffering];
+    }
+#else
   } else if (context == playbackLikelyToKeepUpContext) {
     [self updatePlayingState];
     if ([[_player currentItem] isPlaybackLikelyToKeepUp]) {
@@ -306,6 +329,7 @@ NS_INLINE CGFloat radiansToDegrees(CGFloat radians) {
     // as it is not available in AVPlayerItem.
     AVPlayer *player = (AVPlayer *)object;
     [self.eventListener videoPlayerDidSetPlaying:(player.rate > 0)];
+#endif
   }
 }
 
@@ -425,11 +449,14 @@ NS_INLINE CGFloat radiansToDegrees(CGFloat radians) {
 
 - (void)seekTo:(NSInteger)position completion:(void (^)(FlutterError *_Nullable))completion {
   CMTime targetCMTime = CMTimeMake(position, 1000);
-  CMTimeValue duration = _player.currentItem.asset.duration.value;
+  CMTime duration = _player.currentItem.duration;
   // Without adding tolerance when seeking to duration,
   // seekToTime will never complete, and this call will hang.
   // see issue https://github.com/flutter/flutter/issues/124475.
-  CMTime tolerance = position == duration ? CMTimeMake(1, 1000) : kCMTimeZero;
+  CMTime tolerance =
+      CMTIME_IS_NUMERIC(duration) && CMTimeCompare(targetCMTime, duration) == 0
+          ? CMTimeMake(1, 1000)
+          : kCMTimeZero;
   [_player seekToTime:targetCMTime
         toleranceBefore:tolerance
          toleranceAfter:tolerance

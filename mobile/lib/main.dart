@@ -26,6 +26,34 @@ const String kDefaultToken = '';
 const String kMobileAppVersion = '1.0.0';
 late final MobileTelemetry appTelemetry;
 
+Future<void> _openSource(BuildContext context, String url) async {
+  final uri = Uri.tryParse(url);
+  if (uri != null &&
+      (uri.scheme == 'https' || uri.scheme == 'http') &&
+      uri.host.isNotEmpty) {
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // Report launcher failures in the same way as an unavailable app.
+    }
+  }
+  if (context.mounted) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Could not open source URL')));
+  }
+}
+
+void _copySource(BuildContext context, String url) {
+  unawaited(Clipboard.setData(ClipboardData(text: url)));
+  ScaffoldMessenger.of(context).showSnackBar(
+    const SnackBar(
+      content: Text('Source URL copied'),
+      duration: Duration(seconds: 2),
+    ),
+  );
+}
+
 // ── Models ───────────────────────────────────────────────────────────────────
 
 class JobProgress {
@@ -217,11 +245,22 @@ class ApiService {
   }
 
   Future<void> deleteJob(int id) async {
-    final res = await http
-        .delete(Uri.parse('$baseUrl/api/jobs/$id'), headers: _headers)
+    Future<http.Response> deleteAt(String endpoint) => http
+        .delete(Uri.parse('$endpoint/api/jobs/$id'), headers: _headers)
         .timeout(const Duration(seconds: 10));
-    if (res.statusCode != 204 && res.statusCode != 200) {
-      throw Exception('HTTP ${res.statusCode}');
+    final fallback = fallbackBaseUrl;
+    http.Response? res;
+    try {
+      res = await deleteAt(baseUrl);
+    } on Exception {
+      if (fallback == null) rethrow;
+    }
+    if (fallback != null && (res == null || res.statusCode >= 500)) {
+      res = await deleteAt(fallback);
+    }
+    final status = res!.statusCode;
+    if (status != 204 && status != 404) {
+      throw Exception('HTTP $status');
     }
   }
 
@@ -401,6 +440,8 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   int _index = 0;
+  VideoPlayerPage? _player;
+  bool _playerMinimized = false;
   ApiService _api = ApiService(baseUrl: kDefaultApiUrl, token: kDefaultToken);
   bool _settingsLoaded = false;
   String _publicApiUrl = kDefaultApiUrl;
@@ -558,14 +599,22 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  void _openPlayer(VideoPlayerPage player) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _player = player;
+      _playerMinimized = false;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_settingsLoaded) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     final pages = [
-      JobsPage(api: _api, playlist: _playlist),
-      PlaylistPage(api: _api, playlist: _playlist),
+      JobsPage(api: _api, playlist: _playlist, onPlay: _openPlayer),
+      PlaylistPage(api: _api, playlist: _playlist, onPlay: _openPlayer),
       SubmitPage(api: _api),
       SettingsPage(
         storage: _storage,
@@ -573,33 +622,58 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         activeApiUrl: _api.baseUrl,
       ),
     ];
-    return Scaffold(
-      body: IndexedStack(index: _index, children: pages),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (i) => setState(() => _index = i),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.video_library_outlined),
-            selectedIcon: Icon(Icons.video_library),
-            label: 'Library',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.queue_music_outlined),
-            selectedIcon: Icon(Icons.queue_music),
-            label: 'Playlist',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.add_circle_outline),
-            selectedIcon: Icon(Icons.add_circle),
-            label: 'Submit',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: 'Settings',
-          ),
-        ],
+    final player = _player;
+    final fullscreen = player != null && !_playerMinimized;
+    return PopScope(
+      canPop: !fullscreen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && fullscreen) setState(() => _playerMinimized = true);
+      },
+      child: Scaffold(
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            Offstage(
+              offstage: fullscreen,
+              child: IndexedStack(index: _index, children: pages),
+            ),
+            if (player != null)
+              player.inShell(
+                minimized: _playerMinimized,
+                onMinimized: (value) =>
+                    setState(() => _playerMinimized = value),
+                onClose: () => setState(() => _player = null),
+              ),
+          ],
+        ),
+        bottomNavigationBar: fullscreen
+            ? null
+            : NavigationBar(
+                selectedIndex: _index,
+                onDestinationSelected: (i) => setState(() => _index = i),
+                destinations: const [
+                  NavigationDestination(
+                    icon: Icon(Icons.video_library_outlined),
+                    selectedIcon: Icon(Icons.video_library),
+                    label: 'Library',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.queue_music_outlined),
+                    selectedIcon: Icon(Icons.queue_music),
+                    label: 'Playlist',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.add_circle_outline),
+                    selectedIcon: Icon(Icons.add_circle),
+                    label: 'Submit',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.settings_outlined),
+                    selectedIcon: Icon(Icons.settings),
+                    label: 'Settings',
+                  ),
+                ],
+              ),
       ),
     );
   }
@@ -610,7 +684,13 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 class JobsPage extends StatefulWidget {
   final ApiService api;
   final PlaylistController playlist;
-  const JobsPage({super.key, required this.api, required this.playlist});
+  final ValueChanged<VideoPlayerPage>? onPlay;
+  const JobsPage({
+    super.key,
+    required this.api,
+    required this.playlist,
+    this.onPlay,
+  });
   @override
   State<JobsPage> createState() => _JobsPageState();
 }
@@ -628,6 +708,9 @@ class _JobsPageState extends State<JobsPage> with WidgetsBindingObserver {
   // Bulk-select state
   bool _selectMode = false;
   final Set<int> _selected = {};
+  int? _deletionTotal;
+  int _deletionDone = 0;
+  bool get _deleting => _deletionTotal != null;
 
   // Local offline downloads
   final Set<int> _locallyDownloaded = {};
@@ -647,6 +730,7 @@ class _JobsPageState extends State<JobsPage> with WidgetsBindingObserver {
   );
 
   void _enterSelectMode(int id) {
+    if (_deleting) return;
     setState(() {
       _selectMode = true;
       _selected.add(id);
@@ -661,6 +745,7 @@ class _JobsPageState extends State<JobsPage> with WidgetsBindingObserver {
   }
 
   void _toggleSelect(int id) {
+    if (_deleting) return;
     setState(() {
       if (_selected.contains(id)) {
         _selected.remove(id);
@@ -671,12 +756,12 @@ class _JobsPageState extends State<JobsPage> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _deleteSelected() async {
-    final ids = Set<int>.from(_selected);
+  Future<void> _deleteVideos(Set<int> ids, {bool all = false}) async {
+    if (_deleting || ids.isEmpty) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Delete selected?'),
+        title: Text(all ? 'Delete all videos shown?' : 'Delete selected?'),
         content: Text(
           'Delete ${ids.length} video${ids.length == 1 ? '' : 's'} and their files?',
         ),
@@ -693,26 +778,57 @@ class _JobsPageState extends State<JobsPage> with WidgetsBindingObserver {
       ),
     );
     if (confirmed != true || !mounted) return;
-    _exitSelectMode();
-    int failed = 0;
-    for (final id in ids) {
-      try {
-        await widget.api.deleteJob(id);
-        unawaited(_dlManager.deleteLocalFile(id));
-        if (mounted) {
-          setState(() {
-            _jobs.removeWhere((j) => j.id == id);
-            _locallyDownloaded.remove(id);
-          });
-        }
-      } catch (_) {
-        failed++;
-      }
+    final deletableIds = _visibleJobs.where(_canDelete).map((job) => job.id);
+    final pending = ids.intersection(deletableIds.toSet()).toList();
+    if (pending.isEmpty) return;
+    final api = widget.api;
+    final downloads = _dlManager;
+    setState(() {
+      _selectMode = true;
+      _deletionTotal = pending.length;
+      _deletionDone = 0;
+      _selected
+        ..clear()
+        ..addAll(pending);
+    });
+    final failed = <int>{};
+    const batchSize = 4;
+    for (var offset = 0; offset < pending.length; offset += batchSize) {
+      final batch = pending.skip(offset).take(batchSize);
+      final results = await Future.wait(
+        batch.map((id) async {
+          try {
+            await api.deleteJob(id);
+            unawaited(downloads.deleteLocalFile(id));
+            return id;
+          } catch (_) {
+            failed.add(id);
+            return null;
+          }
+        }),
+      );
+      if (!mounted) return;
+      final deleted = results.whereType<int>().toSet();
+      _refreshGeneration++;
+      setState(() {
+        _deletionDone += results.length;
+        _loading = false;
+        _jobs.removeWhere((job) => deleted.contains(job.id));
+        _locallyDownloaded.removeAll(deleted);
+        _selected.removeAll(deleted);
+      });
     }
-    if (failed > 0 && mounted) {
+    setState(() {
+      _deletionTotal = null;
+      _selectMode = failed.isNotEmpty;
+    });
+    _schedulePoll();
+    if (failed.isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('$failed deletion(s) failed'),
+          content: Text(
+            'Could not delete ${failed.length} video${failed.length == 1 ? '' : 's'}. Try again.',
+          ),
           backgroundColor: Colors.red,
         ),
       );
@@ -814,14 +930,18 @@ class _JobsPageState extends State<JobsPage> with WidgetsBindingObserver {
   }
 
   Future<void> _delete(Job job) async {
+    if (_deleting || !_canDelete(job)) return;
     try {
       await widget.api.deleteJob(job.id);
       unawaited(_dlManager.deleteLocalFile(job.id));
       if (mounted) {
+        _refreshGeneration++;
         setState(() {
           _jobs.removeWhere((j) => j.id == job.id);
           _locallyDownloaded.remove(job.id);
+          _loading = false;
         });
+        _schedulePoll();
       }
     } catch (e) {
       if (mounted) {
@@ -873,15 +993,15 @@ class _JobsPageState extends State<JobsPage> with WidgetsBindingObserver {
   Future<void> _playAt(Job job, {Duration? initialPosition}) async {
     final localFile = await _dlManager.getLocalFile(job.id);
     if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => VideoPlayerPage.single(
-          job: job,
-          api: widget.api,
-          localFile: localFile,
-          initialPosition: initialPosition,
-        ),
+    await _presentPlayer(
+      context,
+      VideoPlayerPage.single(
+        job: job,
+        api: widget.api,
+        localFile: localFile,
+        initialPosition: initialPosition,
       ),
+      widget.onPlay,
     );
   }
 
@@ -946,7 +1066,9 @@ class _JobsPageState extends State<JobsPage> with WidgetsBindingObserver {
     );
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(added ? 'Added to playlist' : 'Already in playlist'),
+        content: Text(
+          added ? 'Added to end of playlist' : 'Already in playlist',
+        ),
         duration: const Duration(seconds: 2),
       ),
     );
@@ -980,59 +1102,77 @@ class _JobsPageState extends State<JobsPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final selectableIds = _jobs
-        .where((job) => !job.isActive)
+    final visibleJobs = _visibleJobs;
+    final selectableIds = visibleJobs
+        .where(_canDelete)
         .map((job) => job.id)
         .toSet();
+    final selected = _selected.intersection(selectableIds);
     final allSelected =
-        selectableIds.isNotEmpty && selectableIds.difference(_selected).isEmpty;
+        selectableIds.isNotEmpty && selectableIds.length == selected.length;
     return Scaffold(
       appBar: _selectMode
           ? AppBar(
               leading: IconButton(
                 icon: const Icon(Icons.close),
-                onPressed: _exitSelectMode,
+                onPressed: _deleting ? null : _exitSelectMode,
               ),
-              title: Text('${_selected.length} selected'),
+              title: Text(
+                _deleting
+                    ? 'Deleting $_deletionDone of $_deletionTotal'
+                    : '${selected.length} selected',
+              ),
+              bottom: _deleting
+                  ? PreferredSize(
+                      preferredSize: const Size.fromHeight(4),
+                      child: LinearProgressIndicator(
+                        value: _deletionDone / _deletionTotal!,
+                      ),
+                    )
+                  : null,
               actions: [
                 IconButton(
                   tooltip: allSelected ? 'Deselect all' : 'Select all',
                   icon: Icon(allSelected ? Icons.deselect : Icons.select_all),
-                  onPressed: () => setState(() {
-                    if (allSelected) {
-                      _selected.clear();
-                      _selectMode = false;
-                    } else {
-                      _selected.addAll(selectableIds);
-                    }
-                  }),
+                  onPressed: _deleting || selectableIds.isEmpty
+                      ? null
+                      : () => setState(() {
+                          if (allSelected) {
+                            _selected.clear();
+                          } else {
+                            _selected.clear();
+                            _selected.addAll(selectableIds);
+                          }
+                        }),
                 ),
                 IconButton(
                   tooltip: 'Delete selected',
                   icon: const Icon(Icons.delete_outline),
-                  onPressed: _selected.isEmpty ? null : _deleteSelected,
+                  onPressed: _deleting || selected.isEmpty
+                      ? null
+                      : () => _deleteVideos(selected),
                 ),
               ],
             )
           : null,
       body: _selectMode
-          ? _buildLibraryContent()
+          ? _buildLibraryContent(visibleJobs)
           : SafeArea(
               bottom: false,
               child: Column(
                 children: [
-                  _buildLibraryToolbar(),
+                  _buildLibraryToolbar(selectableIds),
                   _buildJobTabs(),
                   _buildLibraryFilters(),
                   if (_showSubtitleSearch) _buildSubtitleResults(),
-                  Expanded(child: _buildLibraryContent()),
+                  Expanded(child: _buildLibraryContent(visibleJobs)),
                 ],
               ),
             ),
     );
   }
 
-  Widget _buildLibraryToolbar() {
+  Widget _buildLibraryToolbar(Set<int> selectableIds) {
     if (_showSubtitleSearch) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
@@ -1092,12 +1232,17 @@ class _JobsPageState extends State<JobsPage> with WidgetsBindingObserver {
               icon: const Icon(Icons.search),
             ),
             const Spacer(),
-            if (_jobs.any((job) => !job.isActive))
+            if (selectableIds.isNotEmpty) ...[
+              TextButton(
+                onPressed: () => _deleteVideos(selectableIds, all: true),
+                child: const Text('Delete all'),
+              ),
               IconButton(
                 tooltip: 'Select videos',
                 onPressed: () => setState(() => _selectMode = true),
                 icon: const Icon(Icons.check_box_outlined),
               ),
+            ],
           ],
         ),
       ),
@@ -1126,15 +1271,11 @@ class _JobsPageState extends State<JobsPage> with WidgetsBindingObserver {
     if (_showQueue || _jobs.where((job) => job.status == 'completed').isEmpty) {
       return const SizedBox.shrink();
     }
-    final uploaders =
-        _jobs
-            .where(
-              (job) => job.status == 'completed' && job.uploader.isNotEmpty,
-            )
-            .map((job) => job.uploader)
-            .toSet()
-            .toList()
-          ..sort();
+    final uploaders = {
+      if (_uploaderFilter.isNotEmpty) _uploaderFilter,
+      for (final job in _jobs)
+        if (job.status == 'completed' && job.uploader.isNotEmpty) job.uploader,
+    }.toList()..sort();
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
       child: Row(
@@ -1284,33 +1425,43 @@ class _JobsPageState extends State<JobsPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildLibraryContent() {
-    final visibleJobs =
-        (_showQueue
-              ? _jobs.where((job) => job.status != 'completed').toList()
-              : _jobs
-                    .where(
-                      (job) =>
-                          job.status == 'completed' &&
-                          (_uploaderFilter.isEmpty ||
-                              job.uploader == _uploaderFilter),
-                    )
-                    .toList())
-          ..sort((a, b) {
-            if (_showQueue) return b.id.compareTo(a.id);
-            final byDownload = _librarySort.startsWith('download');
-            final aDate = byDownload ? a.createdAt : a.publishedAt;
-            final bDate = byDownload ? b.createdAt : b.publishedAt;
-            if (!byDownload && aDate.isEmpty) return 1;
-            if (!byDownload && bDate.isEmpty) return -1;
-            final result = aDate.compareTo(bDate);
-            return _librarySort.endsWith('_new') ? -result : result;
-          });
+  bool _canDelete(Job job) =>
+      !job.isActive && !_downloading.containsKey(job.id);
+
+  List<Job> get _visibleJobs =>
+      (_showQueue
+            ? _jobs.where((job) => job.status != 'completed').toList()
+            : _jobs
+                  .where(
+                    (job) =>
+                        job.status == 'completed' &&
+                        (_uploaderFilter.isEmpty ||
+                            job.uploader == _uploaderFilter),
+                  )
+                  .toList())
+        ..sort((a, b) {
+          if (_showQueue) return b.id.compareTo(a.id);
+          final byDownload = _librarySort.startsWith('download');
+          final aDate = byDownload ? a.createdAt : a.publishedAt;
+          final bDate = byDownload ? b.createdAt : b.publishedAt;
+          if (!byDownload && aDate.isEmpty != bDate.isEmpty) {
+            return aDate.isEmpty ? 1 : -1;
+          }
+          final result = aDate.compareTo(bDate);
+          return _librarySort.endsWith('_new') ? -result : result;
+        });
+
+  Widget _buildLibraryContent(List<Job> visibleJobs) {
     if (_loading && _jobs.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
     if (_error != null && _jobs.isEmpty) return _buildError();
     if (visibleJobs.isEmpty) {
+      if (!_showQueue &&
+          _uploaderFilter.isNotEmpty &&
+          _jobs.any((job) => job.status == 'completed')) {
+        return const Center(child: Text('No videos from this uploader.'));
+      }
       return _showQueue ? _buildQueueEmpty() : _buildEmpty();
     }
     return RefreshIndicator(
@@ -1318,34 +1469,27 @@ class _JobsPageState extends State<JobsPage> with WidgetsBindingObserver {
       child: ListView.builder(
         padding: const EdgeInsets.symmetric(vertical: 8),
         itemCount: visibleJobs.length,
-        itemBuilder: (_, i) => _JobCard(
-          job: visibleJobs[i],
-          onDelete: () => _delete(visibleJobs[i]),
-          onPlay: _selectMode ? null : () => _play(visibleJobs[i]),
-          selectMode: _selectMode && !visibleJobs[i].isActive,
-          selected:
-              !visibleJobs[i].isActive && _selected.contains(visibleJobs[i].id),
-          onLongPress: visibleJobs[i].isActive
-              ? () {}
-              : () => _enterSelectMode(visibleJobs[i].id),
-          onToggleSelect: visibleJobs[i].isActive
-              ? () {}
-              : () => _toggleSelect(visibleJobs[i].id),
-          isLocallyDownloaded: _locallyDownloaded.contains(visibleJobs[i].id),
-          downloadingProgress: _downloading[visibleJobs[i].id],
-          onDownloadToPhone: _selectMode
-              ? null
-              : () => _downloadToPhone(visibleJobs[i]),
-          isInPlaylist: widget.playlist.contains(
-            jobId: visibleJobs[i].id,
-            url: visibleJobs[i].url,
-          ),
-          onAddToPlaylist: _selectMode
-              ? null
-              : () => _addToPlaylist(visibleJobs[i]),
-          retrying: _retrying.contains(visibleJobs[i].id),
-          onRetry: _selectMode ? null : () => _retry(visibleJobs[i]),
-        ),
+        itemBuilder: (_, i) {
+          final job = visibleJobs[i];
+          final canDelete = _canDelete(job);
+          return _JobCard(
+            key: ValueKey(job.id),
+            job: job,
+            onDelete: canDelete ? () => _delete(job) : null,
+            onPlay: _selectMode ? null : () => _play(job),
+            selectMode: _selectMode && canDelete,
+            selected: canDelete && _selected.contains(job.id),
+            onLongPress: _deleting ? null : () => _enterSelectMode(job.id),
+            onToggleSelect: _deleting ? null : () => _toggleSelect(job.id),
+            isLocallyDownloaded: _locallyDownloaded.contains(job.id),
+            downloadingProgress: _downloading[job.id],
+            onDownloadToPhone: _selectMode ? null : () => _downloadToPhone(job),
+            isInPlaylist: widget.playlist.contains(jobId: job.id, url: job.url),
+            onAddToPlaylist: _selectMode ? null : () => _addToPlaylist(job),
+            retrying: _retrying.contains(job.id),
+            onRetry: _selectMode ? null : () => _retry(job),
+          );
+        },
       ),
     );
   }
@@ -1421,10 +1565,16 @@ class _JobsPageState extends State<JobsPage> with WidgetsBindingObserver {
 // ── Playlist page ─────────────────────────────────────────────────────────────
 
 class PlaylistPage extends StatefulWidget {
-  const PlaylistPage({super.key, required this.api, required this.playlist});
+  const PlaylistPage({
+    super.key,
+    required this.api,
+    required this.playlist,
+    this.onPlay,
+  });
 
   final ApiService api;
   final PlaylistController playlist;
+  final ValueChanged<VideoPlayerPage>? onPlay;
 
   @override
   State<PlaylistPage> createState() => _PlaylistPageState();
@@ -1539,15 +1689,15 @@ class _PlaylistPageState extends State<PlaylistPage>
       playbackMode: 'playlist',
     );
 
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => VideoPlayerPage.playlist(
-          jobs: jobs,
-          initialIndex: initialIndex,
-          api: widget.api,
-          sessionMinutes: widget.playlist.sessionMinutes,
-        ),
+    await _presentPlayer(
+      context,
+      VideoPlayerPage.playlist(
+        jobs: jobs,
+        initialIndex: initialIndex,
+        api: widget.api,
+        sessionMinutes: widget.playlist.sessionMinutes,
       ),
+      widget.onPlay,
     );
   }
 
@@ -1899,9 +2049,21 @@ class _PlaylistPageState extends State<PlaylistPage>
                                             _editItem(index);
                                           } else if (action == 'remove') {
                                             widget.playlist.removeAt(index);
+                                          } else if (action == 'source') {
+                                            _openSource(context, item.url);
+                                          } else if (action == 'copy') {
+                                            _copySource(context, item.url);
                                           }
                                         },
                                         itemBuilder: (_) => const [
+                                          PopupMenuItem(
+                                            value: 'source',
+                                            child: Text('Open source'),
+                                          ),
+                                          PopupMenuItem(
+                                            value: 'copy',
+                                            child: Text('Copy URL'),
+                                          ),
                                           PopupMenuItem(
                                             value: 'edit',
                                             child: ListTile(
@@ -1949,12 +2111,12 @@ class _PlaylistPageState extends State<PlaylistPage>
 
 class _JobCard extends StatelessWidget {
   final Job job;
-  final VoidCallback onDelete;
+  final Future<void> Function()? onDelete;
   final VoidCallback? onPlay;
   final bool selectMode;
   final bool selected;
-  final VoidCallback onLongPress;
-  final VoidCallback onToggleSelect;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onToggleSelect;
   final bool isLocallyDownloaded;
   final double? downloadingProgress;
   final VoidCallback? onDownloadToPhone;
@@ -1963,6 +2125,7 @@ class _JobCard extends StatelessWidget {
   final bool retrying;
   final VoidCallback? onRetry;
   const _JobCard({
+    super.key,
     required this.job,
     required this.onDelete,
     required this.onPlay,
@@ -1989,41 +2152,6 @@ class _JobCard extends StatelessWidget {
     };
   }
 
-  void _copySource(BuildContext context) {
-    Clipboard.setData(ClipboardData(text: job.url));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Source URL copied'),
-        duration: Duration(seconds: 2),
-      ),
-    );
-  }
-
-  Future<void> _openSource(BuildContext context) async {
-    final uri = Uri.tryParse(job.url);
-    final messenger = ScaffoldMessenger.of(context);
-    if (uri == null || !uri.hasScheme) {
-      messenger.showSnackBar(
-        const SnackBar(content: Text('Source URL is unavailable')),
-      );
-      return;
-    }
-    try {
-      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-      if (!opened && context.mounted) {
-        messenger.showSnackBar(
-          const SnackBar(content: Text('Could not open source URL')),
-        );
-      }
-    } catch (_) {
-      if (context.mounted) {
-        messenger.showSnackBar(
-          const SnackBar(content: Text('Could not open source URL')),
-        );
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final card = Card(
@@ -2046,7 +2174,9 @@ class _JobCard extends StatelessWidget {
                     padding: const EdgeInsets.only(right: 8, top: 8),
                     child: Checkbox(
                       value: selected,
-                      onChanged: (_) => onToggleSelect(),
+                      onChanged: onToggleSelect == null
+                          ? null
+                          : (_) => onToggleSelect!(),
                     ),
                   )
                 else
@@ -2219,22 +2349,23 @@ class _JobCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  IconButton.outlined(
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: job.url));
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('URL copied'),
-                          duration: Duration(seconds: 2),
-                        ),
-                      );
+                  PopupMenuButton<String>(
+                    tooltip: 'Video actions',
+                    enabled: job.url.isNotEmpty,
+                    onSelected: (action) {
+                      if (action == 'source') {
+                        _openSource(context, job.url);
+                      } else {
+                        _copySource(context, job.url);
+                      }
                     },
-                    icon: const Icon(Icons.link, size: 20),
-                    tooltip: 'Copy URL',
-                    style: IconButton.styleFrom(
-                      minimumSize: const Size(36, 36),
-                      padding: EdgeInsets.zero,
-                    ),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: 'source',
+                        child: Text('Open source'),
+                      ),
+                      PopupMenuItem(value: 'copy', child: Text('Copy URL')),
+                    ],
                   ),
                 ],
               ),
@@ -2248,14 +2379,14 @@ class _JobCard extends StatelessWidget {
                   OutlinedButton.icon(
                     onPressed: job.url.isEmpty
                         ? null
-                        : () => _openSource(context),
+                        : () => _openSource(context, job.url),
                     icon: const Icon(Icons.open_in_new, size: 18),
                     label: const Text('Open source'),
                   ),
                   OutlinedButton.icon(
                     onPressed: job.url.isEmpty
                         ? null
-                        : () => _copySource(context),
+                        : () => _copySource(context, job.url),
                     icon: const Icon(Icons.content_copy, size: 18),
                     label: const Text('Copy URL'),
                   ),
@@ -2290,7 +2421,8 @@ class _JobCard extends StatelessWidget {
 
     // Deleting an active database row does not cancel its yt-dlp subprocess.
     // Keep the card non-destructive until the backend has a real cancel API.
-    if (job.isActive) return card;
+    final delete = onDelete;
+    if (delete == null) return card;
 
     // Normal mode: swipe to delete, long-press to enter select mode
     return Dismissible(
@@ -2303,28 +2435,29 @@ class _JobCard extends StatelessWidget {
         child: const Icon(Icons.delete_outline, color: Colors.white, size: 28),
       ),
       confirmDismiss: (_) async {
-        return await showDialog<bool>(
-              context: context,
-              builder: (ctx) => AlertDialog(
-                title: const Text('Delete?'),
-                content: Text(
-                  'Remove "${job.title.isNotEmpty ? job.title : job.url}" and its downloaded file?',
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx, false),
-                    child: const Text('Cancel'),
-                  ),
-                  FilledButton(
-                    onPressed: () => Navigator.pop(ctx, true),
-                    child: const Text('Delete'),
-                  ),
-                ],
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Delete?'),
+            content: Text(
+              'Remove "${job.title.isNotEmpty ? job.title : job.url}" and its downloaded file?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
               ),
-            ) ??
-            false;
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Delete'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed == true && context.mounted) await delete();
+        // The list drops the row only after the server confirms deletion.
+        return false;
       },
-      onDismissed: (_) => onDelete(),
       child: GestureDetector(onLongPress: onLongPress, child: card),
     );
   }
@@ -2361,6 +2494,18 @@ class _StatusBadge extends StatelessWidget {
   }
 }
 
+Future<void> _presentPlayer(
+  BuildContext context,
+  VideoPlayerPage player,
+  ValueChanged<VideoPlayerPage>? openInShell,
+) async {
+  if (openInShell != null) {
+    openInShell(player);
+  } else {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => player));
+  }
+}
+
 class VideoPlayerPage extends StatefulWidget {
   const VideoPlayerPage._({
     super.key,
@@ -2371,6 +2516,9 @@ class VideoPlayerPage extends StatefulWidget {
     this.singleLocalFile,
     this.sessionMinutes,
     this.initialPosition,
+    this.minimized = false,
+    this.onMinimized,
+    this.onClose,
   });
 
   factory VideoPlayerPage.single({
@@ -2415,6 +2563,27 @@ class VideoPlayerPage extends StatefulWidget {
   final File? singleLocalFile;
   final int? sessionMinutes;
   final Duration? initialPosition;
+  final bool minimized;
+  final ValueChanged<bool>? onMinimized;
+  final VoidCallback? onClose;
+
+  VideoPlayerPage inShell({
+    required bool minimized,
+    required ValueChanged<bool> onMinimized,
+    required VoidCallback onClose,
+  }) => VideoPlayerPage._(
+    key: ObjectKey(this),
+    jobs: jobs,
+    initialIndex: initialIndex,
+    playlistMode: playlistMode,
+    api: api,
+    singleLocalFile: singleLocalFile,
+    sessionMinutes: sessionMinutes,
+    initialPosition: initialPosition,
+    minimized: minimized,
+    onMinimized: onMinimized,
+    onClose: onClose,
+  );
 
   @override
   State<VideoPlayerPage> createState() => _VideoPlayerPageState();
@@ -2432,6 +2601,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   // lifecycle event, so sampling controller.value.isPlaying there loses the
   // information needed to continue in the background.
   bool _playbackRequested = false;
+  bool _wasBuffering = false;
   bool _changingTrack = false;
   bool _completionHandled = false;
   bool _queueFinished = false;
@@ -2454,10 +2624,14 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   int _recoveryAttempt = 0;
   Duration _recoveryPosition = Duration.zero;
   String? _recoveryReason;
+  final _videoKey = GlobalKey();
+  MethodChannel? _pipChannel;
+  bool _systemPipActive = false;
 
   // Now Playing / lock-screen controls.
   static const _nowPlayingChannel = MethodChannel('com.mytube/nowPlaying');
-  bool _lastIsPlaying = false;
+  static _VideoPlayerPageState? _nowPlayingOwner;
+  double _lastReportedRate = 0;
   Duration _lastReportedPosition = Duration.zero;
 
   static const List<double> _speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
@@ -2483,9 +2657,25 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     WidgetsBinding.instance.addObserver(this);
     _progressStore = PlaybackProgressStore();
     _index = widget.initialIndex.clamp(0, widget.jobs.length - 1).toInt();
-    _nowPlayingChannel.setMethodCallHandler(_handleRemoteCommand);
+    if (Platform.isIOS) {
+      _nowPlayingOwner = this;
+      _nowPlayingChannel.setMethodCallHandler(_handleRemoteCommand);
+      unawaited(_nowPlayingChannel.invokeMethod<void>('clear'));
+    }
     _startSessionTimer();
     unawaited(_loadCurrentTrack());
+  }
+
+  @override
+  void didUpdateWidget(covariant VideoPlayerPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.minimized != widget.minimized) {
+      _controlsVisible = true;
+      _restartControlsHideTimer();
+      if (widget.minimized) {
+        unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+      }
+    }
   }
 
   void _startSessionTimer() {
@@ -2538,21 +2728,17 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       _recoveryPosition = Duration.zero;
       _recoveryReason = null;
       _recovering = false;
+      _playbackRequested = !_sessionEnded;
     }
     final generation = ++_loadGeneration;
     final previous = _controller;
     _controller = null;
+    _wasBuffering = false;
+    _clearPipChannel();
     _controlsTimer?.cancel();
     _bufferingRecoveryTimer?.cancel();
     _bufferingRecoveryTimer = null;
     _setScreenAwake(false);
-    if (previous != null) {
-      previous.removeListener(_tick);
-      await previous.pause();
-      await previous.dispose();
-    }
-    if (!mounted || generation != _loadGeneration) return;
-
     setState(() {
       _ready = false;
       _error = null;
@@ -2566,6 +2752,11 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         _hasSavedProgress = false;
       }
     });
+    if (previous != null) {
+      previous.removeListener(_tick);
+      await previous.dispose();
+    }
+    if (!mounted || generation != _loadGeneration) return;
 
     VideoPlayerController? candidate;
     try {
@@ -2576,10 +2767,14 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         allowBackgroundPlayback: true,
         mixWithOthers: false,
       );
+      final viewType = Platform.isIOS
+          ? VideoViewType.platformView
+          : VideoViewType.textureView;
       if (localFile != null) {
         candidate = VideoPlayerController.file(
           localFile,
           videoPlayerOptions: options,
+          viewType: viewType,
         );
         await candidate.initialize();
       } else {
@@ -2589,6 +2784,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
             Uri.parse(url),
             httpHeaders: widget.api!.mediaHeaders,
             videoPlayerOptions: options,
+            viewType: viewType,
           );
           candidate = networkCandidate;
           try {
@@ -2624,10 +2820,16 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
             )
           : _progressStore.positionFor(_progressKey, controller.value.duration);
       if (resumedFrom != null) await controller.seekTo(resumedFrom);
+      if (!mounted || generation != _loadGeneration) {
+        await controller.dispose();
+        return;
+      }
       final recoveryAttempts = _recoveryAttempt;
       _controller = controller;
+      _configurePipChannel(controller);
       controller.addListener(_tick);
       await controller.setPlaybackSpeed(_speed);
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _ready = true;
         _recovering = false;
@@ -2639,10 +2841,10 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         }
         _lastPersistedPosition = resumedFrom ?? Duration.zero;
       });
-      if (!_sessionEnded && (!isRecovery || _playbackRequested)) {
-        _playbackRequested = true;
+      if (_playbackRequested && !_sessionEnded) {
         await _playController(controller);
       }
+      if (!mounted || generation != _loadGeneration) return;
       if (isRecovery) {
         appTelemetry.track(
           TelemetryEventName.playbackRecovered,
@@ -2659,10 +2861,12 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     } catch (error) {
       if (!mounted || generation != _loadGeneration) return;
       if (_controller == candidate) {
+        _clearPipChannel();
         candidate?.removeListener(_tick);
         _controller = null;
       }
       if (candidate != null) await candidate.dispose();
+      if (!mounted || generation != _loadGeneration) return;
       if (_usingNetworkVideo && !_sessionEnded) {
         _scheduleRecovery(
           error,
@@ -2801,7 +3005,12 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   void _restartControlsHideTimer() {
     _controlsTimer?.cancel();
     final controller = _controller;
-    if (!mounted || controller == null || !controller.value.isPlaying) return;
+    if (!mounted ||
+        widget.minimized ||
+        controller == null ||
+        !controller.value.isPlaying) {
+      return;
+    }
     _controlsTimer = Timer(const Duration(seconds: 3), () {
       if (!mounted || !(_controller?.value.isPlaying ?? false)) return;
       setState(() => _controlsVisible = false);
@@ -2826,29 +3035,33 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   Future<void> _togglePlayback() async {
     final controller = _controller;
     if (controller == null) return;
-    if (controller.value.isPlaying) {
+    if (_playbackRequested) {
       _playbackRequested = false;
       await controller.pause();
     } else if (!_sessionEnded) {
       _playbackRequested = true;
       await _playController(controller);
     }
-    _showControls();
+    if (mounted) _showControls();
   }
 
-  void _seekBy(Duration offset) {
+  Future<void> _seekBy(Duration offset) async {
     final controller = _controller;
     if (controller == null) return;
-    final duration = controller.value.duration;
-    final target = controller.value.position + offset;
-    controller.seekTo(
-      Duration(
-        milliseconds: target.inMilliseconds
-            .clamp(0, duration.inMilliseconds)
-            .toInt(),
-      ),
+    final position = await controller.position ?? controller.value.position;
+    if (!mounted || controller != _controller) return;
+    await _seekTo(position + offset);
+  }
+
+  Future<void> _seekTo(Duration target) async {
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    await controller.seekTo(
+      boundedSeekPosition(target, controller.value.duration),
     );
+    if (!mounted || controller != _controller) return;
     _showControls();
+    _updateNowPlaying(force: true);
   }
 
   void _syncPlaybackChrome(bool isPlaying) {
@@ -2938,7 +3151,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final controller = _controller;
-    if (controller == null) return;
+    if (controller == null || _systemPipActive) return;
     if (state == AppLifecycleState.paused) {
       // Reassert the user's intent while Dart is still running. Native AVPlayer
       // is configured to continue independently after Flutter is suspended.
@@ -2959,7 +3172,12 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         // interruption callback will retry audio-session activation.
       }
     }
-    if (!mounted || _controller != controller || !_playbackRequested) return;
+    if (!mounted ||
+        _controller != controller ||
+        !_playbackRequested ||
+        _sessionEnded) {
+      return;
+    }
     await controller.play();
   }
 
@@ -2977,6 +3195,18 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         );
       }
       return;
+    }
+    final bufferingEnded = _wasBuffering && !value.isBuffering;
+    _wasBuffering = value.isBuffering;
+    if (_systemPipActive && !value.isBuffering) {
+      // AVKit's play and pause buttons act directly on the shared AVPlayer.
+      _playbackRequested = value.isPlaying;
+    } else if (bufferingEnded &&
+        _playbackRequested &&
+        !value.isPlaying &&
+        !value.isCompleted &&
+        !_sessionEnded) {
+      unawaited(_playController(controller));
     }
     _watchForStalledPlayback(controller, value);
     _syncPlaybackChrome(
@@ -2997,26 +3227,26 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
 
   void _updateNowPlaying({bool force = false}) {
     final controller = _controller;
-    if (!_ready || controller == null) return;
+    if (!Platform.isIOS || !_ready || controller == null) return;
     final pos = controller.value.position;
-    final isPlaying = controller.value.isPlaying;
+    final rate = controller.value.isPlaying && !controller.value.isBuffering
+        ? _speed
+        : 0.0;
     // Throttle: only push an update when position moves ≥1 s or play state changes.
     if (!force &&
         (pos - _lastReportedPosition).abs() <
             const Duration(milliseconds: 950) &&
-        isPlaying == _lastIsPlaying) {
+        rate == _lastReportedRate) {
       return;
     }
     _lastReportedPosition = pos;
-    _lastIsPlaying = isPlaying;
+    _lastReportedRate = rate;
     final title = _job.title.isNotEmpty ? _job.title : 'Video #${_job.id}';
     _nowPlayingChannel.invokeMethod<void>('update', {
       'title': title,
       'position': pos.inMilliseconds / 1000.0,
       'duration': controller.value.duration.inMilliseconds / 1000.0,
-      'isPlaying': isPlaying,
-      'hasNext': _hasNext && !_sessionEnded,
-      'hasPrevious': _hasPrevious,
+      'rate': rate,
     });
   }
 
@@ -3025,45 +3255,76 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     if (controller == null) return;
     switch (call.method) {
       case 'play':
+        if (_sessionEnded) return;
         _playbackRequested = true;
         await _playController(controller);
       case 'pause':
         _playbackRequested = false;
         await controller.pause();
       case 'togglePlayPause':
-        if (controller.value.isPlaying) {
-          _playbackRequested = false;
-          await controller.pause();
-        } else {
-          _playbackRequested = true;
-          await _playController(controller);
-        }
+        await _togglePlayback();
       case 'audioInterruptionEnded':
         if (_playbackRequested && !_sessionEnded) {
           await _playController(controller);
         }
       case 'seekTo':
         final secs = (call.arguments as num).toDouble();
-        await controller.seekTo(Duration(milliseconds: (secs * 1000).round()));
-      case 'nextTrack':
-        if (_hasNext) {
-          appTelemetry.track(
-            TelemetryEventName.playlistItemSkipped,
-            playbackMode: 'playlist',
-            outcomeCode: 'next',
-          );
-          await _changeTrack(_index + 1);
-        }
-      case 'previousTrack':
-        if (_hasPrevious) {
-          appTelemetry.track(
-            TelemetryEventName.playlistItemSkipped,
-            playbackMode: 'playlist',
-            outcomeCode: 'previous',
-          );
-          await _changeTrack(_index - 1);
-        }
+        await _seekTo(Duration(milliseconds: (secs * 1000).round()));
+      case 'skipBy':
+        final secs = (call.arguments as num).toDouble();
+        await _seekBy(Duration(milliseconds: (secs * 1000).round()));
     }
+  }
+
+  void _configurePipChannel(VideoPlayerController controller) {
+    if (!Platform.isIOS) return;
+    // Match the channel registered for this player by our iOS platform view.
+    // ignore: invalid_use_of_visible_for_testing_member
+    final channel = MethodChannel('com.mytube/pip/${controller.playerId}');
+    _pipChannel = channel;
+    channel.setMethodCallHandler((call) async {
+      if (!mounted || channel != _pipChannel) return false;
+      switch (call.method) {
+        case 'started':
+          setState(() => _systemPipActive = true);
+          widget.onMinimized?.call(true);
+        case 'stopped':
+          setState(() => _systemPipActive = false);
+        case 'restore':
+          widget.onMinimized?.call(false);
+          await WidgetsBinding.instance.endOfFrame;
+          return mounted;
+        case 'failed':
+          _showPipUnavailable();
+      }
+      return null;
+    });
+  }
+
+  void _clearPipChannel() {
+    _pipChannel?.setMethodCallHandler(null);
+    _pipChannel = null;
+    _systemPipActive = false;
+  }
+
+  void _showPipUnavailable() {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('iOS Picture in Picture is unavailable.')),
+    );
+  }
+
+  Future<void> _toggleSystemPip() async {
+    try {
+      final accepted = await _pipChannel?.invokeMethod<bool>(
+        _systemPipActive ? 'stop' : 'start',
+      );
+      if (accepted == true || !mounted) return;
+    } on PlatformException {
+      if (!mounted) return;
+    } on MissingPluginException {
+      if (!mounted) return;
+    }
+    _showPipUnavailable();
   }
 
   @override
@@ -3078,8 +3339,12 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     _setScreenAwake(false);
     WidgetsBinding.instance.removeObserver(this);
     _controller?.removeListener(_tick);
-    _nowPlayingChannel.invokeMethod<void>('clear');
-    _nowPlayingChannel.setMethodCallHandler(null);
+    _clearPipChannel();
+    if (_nowPlayingOwner == this) {
+      _nowPlayingOwner = null;
+      unawaited(_nowPlayingChannel.invokeMethod<void>('clear'));
+      _nowPlayingChannel.setMethodCallHandler(null);
+    }
     final controller = _controller;
     if (controller != null) unawaited(controller.dispose());
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -3124,6 +3389,22 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                   _InfoRow(label: 'Created', value: _job.createdAt),
                 if (_job.url.isNotEmpty)
                   _InfoRow(label: 'Source URL', value: _job.url),
+                if (_job.url.isNotEmpty)
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      TextButton.icon(
+                        icon: const Icon(Icons.open_in_new),
+                        label: const Text('Open source'),
+                        onPressed: () => _openSource(context, _job.url),
+                      ),
+                      TextButton.icon(
+                        icon: const Icon(Icons.content_copy),
+                        label: const Text('Copy URL'),
+                        onPressed: () => _copySource(context, _job.url),
+                      ),
+                    ],
+                  ),
                 _InfoRow(label: 'File URL', value: _currentVideoUrl),
                 if (_job.thumbnailUrl.isNotEmpty)
                   _InfoRow(label: 'Thumbnail', value: _job.thumbnailUrl),
@@ -3471,13 +3752,139 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     );
   }
 
+  IconButton? _minimizeButton() {
+    final onMinimized = widget.onMinimized;
+    if (onMinimized == null) return null;
+    return IconButton(
+      tooltip: 'Minimize player',
+      icon: const Icon(Icons.keyboard_arrow_down),
+      color: Colors.white,
+      onPressed: () => onMinimized(true),
+    );
+  }
+
+  IconButton _systemPipButton() => IconButton(
+    tooltip: _systemPipActive
+        ? 'Stop iOS Picture in Picture'
+        : 'Start iOS Picture in Picture',
+    icon: Icon(
+      _systemPipActive
+          ? Icons.picture_in_picture_alt
+          : Icons.picture_in_picture_alt_outlined,
+    ),
+    color: Colors.white,
+    onPressed: _toggleSystemPip,
+  );
+
+  Widget _videoSurface(VideoPlayerController controller) {
+    return AspectRatio(
+      key: _videoKey,
+      aspectRatio: controller.value.aspectRatio,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          VideoPlayer(controller, key: ObjectKey(controller)),
+          if (_playbackRequested && controller.value.isBuffering)
+            const IgnorePointer(
+              child: Center(child: CircularProgressIndicator()),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMiniPlayer(String title) {
+    final controller = _controller;
+    return Align(
+      alignment: Alignment.bottomRight,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Material(
+          color: Colors.black,
+          borderRadius: BorderRadius.circular(12),
+          clipBehavior: Clip.antiAlias,
+          elevation: 8,
+          child: SizedBox(
+            width: 192,
+            height: 112,
+            child: IconTheme(
+              data: const IconThemeData(color: Colors.white),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (_ready && controller != null)
+                    Center(child: _videoSurface(controller)),
+                  Positioned.fill(
+                    child: Semantics(
+                      button: true,
+                      label: 'Expand player: $title',
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => widget.onMinimized?.call(false),
+                        child: _ready
+                            ? const SizedBox.expand()
+                            : Center(
+                                child: _error == null
+                                    ? const CircularProgressIndicator()
+                                    : const Icon(Icons.error_outline),
+                              ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    right: 0,
+                    bottom: 0,
+                    child: DecoratedBox(
+                      decoration: const BoxDecoration(
+                        color: Colors.black54,
+                        borderRadius: BorderRadius.only(
+                          topLeft: Radius.circular(8),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          if (_ready)
+                            IconButton(
+                              tooltip: _playbackRequested ? 'Pause' : 'Play',
+                              icon: Icon(
+                                _playbackRequested
+                                    ? Icons.pause
+                                    : Icons.play_arrow,
+                              ),
+                              onPressed: _togglePlayback,
+                            ),
+                          IconButton(
+                            tooltip: 'Expand player',
+                            icon: const Icon(Icons.open_in_full),
+                            onPressed: () => widget.onMinimized?.call(false),
+                          ),
+                          IconButton(
+                            tooltip: 'Close player',
+                            icon: const Icon(Icons.close),
+                            onPressed: widget.onClose,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final title = _job.title.isNotEmpty ? _job.title : 'Video #${_job.id}';
+    if (widget.minimized) return _buildMiniPlayer(title);
     if (_recovering) {
       return Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(
+          leading: _minimizeButton(),
           backgroundColor: Colors.black,
           foregroundColor: Colors.white,
           surfaceTintColor: Colors.black,
@@ -3529,6 +3936,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       return Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(
+          leading: _minimizeButton(),
           backgroundColor: Colors.black,
           foregroundColor: Colors.white,
           surfaceTintColor: Colors.black,
@@ -3578,6 +3986,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       return Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(
+          leading: _minimizeButton(),
           backgroundColor: Colors.black,
           foregroundColor: Colors.white,
           surfaceTintColor: Colors.black,
@@ -3594,13 +4003,13 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     final progress = dur.inMilliseconds > 0
         ? (pos.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0)
         : 0.0;
-    final isPlaying = controller.value.isPlaying;
+    final isPlaying = _playbackRequested;
 
     return OrientationBuilder(
       builder: (context, orientation) {
         final isLandscape = orientation == Orientation.landscape;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
+          if (!mounted || widget.minimized) return;
           SystemChrome.setEnabledSystemUIMode(
             isLandscape
                 ? SystemUiMode.immersiveSticky
@@ -3617,12 +4026,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                 GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: _toggleControls,
-                  child: Center(
-                    child: AspectRatio(
-                      aspectRatio: controller.value.aspectRatio,
-                      child: VideoPlayer(controller),
-                    ),
-                  ),
+                  child: Center(child: _videoSurface(controller)),
                 ),
                 Positioned(
                   left: 0,
@@ -3665,14 +4069,15 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                             height: 48,
                             child: Row(
                               children: [
-                                IconButton(
-                                  tooltip: 'Back',
-                                  icon: const Icon(
-                                    Icons.arrow_back,
-                                    color: Colors.white,
-                                  ),
-                                  onPressed: () => Navigator.pop(context),
-                                ),
+                                _minimizeButton() ??
+                                    IconButton(
+                                      tooltip: 'Back',
+                                      icon: const Icon(
+                                        Icons.arrow_back,
+                                        color: Colors.white,
+                                      ),
+                                      onPressed: () => Navigator.pop(context),
+                                    ),
                                 Expanded(
                                   child: Text(
                                     title,
@@ -3696,6 +4101,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                                     ),
                                     onPressed: _startOver,
                                   ),
+                                if (Platform.isIOS) _systemPipButton(),
                                 IconButton(
                                   tooltip: 'Video info',
                                   icon: const Icon(
@@ -3721,6 +4127,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         return Scaffold(
           backgroundColor: Colors.black,
           appBar: AppBar(
+            leading: _minimizeButton(),
             backgroundColor: Colors.black,
             title: widget.playlistMode
                 ? Column(
@@ -3743,6 +4150,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
             iconTheme: const IconThemeData(color: Colors.white),
             actionsIconTheme: const IconThemeData(color: Colors.white),
             actions: [
+              if (Platform.isIOS) _systemPipButton(),
               if (_hasSavedProgress)
                 IconButton(
                   tooltip: _resumedFrom == null
@@ -3764,12 +4172,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: _toggleControls,
-                child: Center(
-                  child: AspectRatio(
-                    aspectRatio: controller.value.aspectRatio,
-                    child: VideoPlayer(controller),
-                  ),
-                ),
+                child: Center(child: _videoSurface(controller)),
               ),
               Positioned(
                 left: 0,

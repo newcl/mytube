@@ -443,11 +443,11 @@ private let hlsAudioTestURI =
     return listener
   }
 
-  // Checks whether [AVPlayer rate] KVO observations are correctly detached.
+  // Checks whether AVPlayer playback-state KVO observations are correctly detached.
   // - https://github.com/flutter/flutter/issues/124937
   //
   // Failing to de-register results in a crash in [AVPlayer willChangeValueForKey:].
-  @Test func doesNotCrashOnRateObservationAfterDisposal() async throws {
+  @Test func doesNotCrashOnPlaybackStateObservationAfterDisposal() async throws {
     let realObjectFactory = FVPDefaultAVFactory()
 
     var avPlayer: AVPlayer? = nil
@@ -483,8 +483,13 @@ private let hlsAudioTestURI =
     }
 
     await MainActor.run {
-      avPlayer?.willChangeValue(forKey: "rate")
-      avPlayer?.didChangeValue(forKey: "rate")
+      #if os(iOS)
+        let key = "timeControlStatus"
+      #else
+        let key = "rate"
+      #endif
+      avPlayer?.willChangeValue(forKey: key)
+      avPlayer?.didChangeValue(forKey: key)
     }
     // No assertions needed. Lack of crash is a success.
   }

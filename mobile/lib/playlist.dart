@@ -166,8 +166,7 @@ class PlaylistController extends ChangeNotifier {
     if (trimmedUrl.isEmpty || contains(jobId: jobId, url: trimmedUrl)) {
       return false;
     }
-    _items.insert(
-      0,
+    _items.add(
       PlaylistItem(
         id: '${DateTime.now().microsecondsSinceEpoch}-$jobId',
         jobId: jobId,

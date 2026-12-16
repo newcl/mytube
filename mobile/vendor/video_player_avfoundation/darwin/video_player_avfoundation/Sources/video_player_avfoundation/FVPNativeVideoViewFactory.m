@@ -37,7 +37,11 @@
 #endif
   NSNumber *playerIdentifier = @(args.playerId);
   FVPVideoPlayer *player = self.playerByIdProvider(playerIdentifier);
-  return [[FVPNativeVideoView alloc] initWithPlayer:player.player];
+  FVPNativeVideoView *view = [[FVPNativeVideoView alloc] initWithPlayer:player.player];
+#if TARGET_OS_IOS
+  [view configurePictureInPictureWithMessenger:self.messenger playerIdentifier:playerIdentifier];
+#endif
+  return view;
 }
 
 - (NSObject<FlutterMessageCodec> *)createArgsCodec {

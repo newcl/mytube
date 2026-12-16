@@ -20,4 +20,8 @@
 /// Initializes a new instance of a native view.
 /// It creates a video view instance and sets the provided AVPlayer instance to it.
 - (instancetype)initWithPlayer:(AVPlayer *)player;
+#if TARGET_OS_IOS
+- (void)configurePictureInPictureWithMessenger:(NSObject<FlutterBinaryMessenger> *)messenger
+                             playerIdentifier:(NSNumber *)playerIdentifier;
+#endif
 @end

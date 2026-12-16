@@ -30,4 +30,20 @@ void main() {
       const Duration(minutes: 3),
     );
   });
+
+  test('relative seeks clamp to the start and end of a video', () {
+    const duration = Duration(seconds: 30);
+    expect(
+      boundedSeekPosition(const Duration(seconds: -3), duration),
+      Duration.zero,
+    );
+    expect(
+      boundedSeekPosition(const Duration(seconds: 20), duration),
+      const Duration(seconds: 20),
+    );
+    expect(
+      boundedSeekPosition(const Duration(seconds: 38), duration),
+      duration,
+    );
+  });
 }

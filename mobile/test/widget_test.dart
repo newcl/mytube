@@ -2,6 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mytube_mobile/main.dart';
 import 'package:mytube_mobile/playlist.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+class UnavailableDocumentsDirectory extends PathProviderPlatform {
+  @override
+  Future<String?> getApplicationDocumentsPath() async => null;
+}
 
 class FakeApiService extends ApiService {
   FakeApiService({required super.token, this.error, this.jobs = const []})
@@ -11,6 +17,8 @@ class FakeApiService extends ApiService {
   final List<Job> jobs;
   final List<String> createdUrls = [];
   final List<int> retriedJobIds = [];
+  final List<int> deletedJobIds = [];
+  final Set<int> failingDeletes = {};
   int calls = 0;
 
   @override
@@ -46,9 +54,33 @@ class FakeApiService extends ApiService {
     retriedJobIds.add(id);
     return id;
   }
+
+  @override
+  Future<void> deleteJob(int id) async {
+    deletedJobIds.add(id);
+    if (failingDeletes.contains(id)) throw Exception('HTTP 503');
+    jobs.removeWhere((job) => job.id == id);
+  }
 }
 
+Job _job(int id, String uploader, {String status = 'completed'}) => Job(
+  id: id,
+  url: 'https://youtu.be/video$id',
+  status: status,
+  title: 'Video $id',
+  uploader: uploader,
+  thumbnailUrl: '',
+  error: '',
+  createdAt: '2026-08-26T05:13:03Z',
+);
+
 void main() {
+  setUp(() {
+    final previous = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = UnavailableDocumentsDirectory();
+    addTearDown(() => PathProviderPlatform.instance = previous);
+  });
+
   test('subtitle search result parses frontend-compatible fields', () {
     final result = SubtitleSearchResult.fromJson({
       'job_id': 42,
@@ -143,6 +175,87 @@ void main() {
       ),
       findsOneWidget,
     );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    playlist.dispose();
+  });
+
+  testWidgets('Delete all respects the filter and keeps failures for retry', (
+    tester,
+  ) async {
+    final api = FakeApiService(
+      token: 'mt_device_valid',
+      jobs: [
+        _job(1, 'Alice'),
+        _job(2, 'Alice'),
+        _job(3, 'Bob'),
+        _job(4, 'Alice', status: 'failed'),
+        _job(5, 'Alice', status: 'queued'),
+      ],
+    )..failingDeletes.add(2);
+    final playlist = PlaylistController();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: JobsPage(api: api, playlist: playlist),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All uploaders'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Alice').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Delete all'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(api.deletedJobIds, isEmpty);
+
+    await tester.tap(find.text('Delete all'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete 2 videos and their files?'), findsOneWidget);
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+
+    expect(api.deletedJobIds, unorderedEquals([1, 2]));
+    expect(find.text('Video 1'), findsNothing);
+    expect(find.text('Video 2'), findsOneWidget);
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(find.text('Could not delete 1 video. Try again.'), findsOneWidget);
+
+    api.failingDeletes.clear();
+    await tester.tap(find.byTooltip('Delete selected'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(api.deletedJobIds.last, 2);
+    expect(api.jobs.map((job) => job.id), [3, 4, 5]);
+    expect(find.text('No videos from this uploader.'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    playlist.dispose();
+  });
+
+  testWidgets('completed videos offer their original source and copy actions', (
+    tester,
+  ) async {
+    final api = FakeApiService(
+      token: 'mt_device_valid',
+      jobs: [_job(1, 'Alice')],
+    );
+    final playlist = PlaylistController();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: JobsPage(api: api, playlist: playlist),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Video actions'));
+    await tester.pumpAndSettle();
+    expect(find.text('Open source'), findsOneWidget);
+    await tester.tap(find.text('Copy URL'));
+    await tester.pumpAndSettle();
+    expect(find.text('Source URL copied'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     playlist.dispose();

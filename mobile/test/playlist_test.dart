@@ -63,14 +63,22 @@ void main() {
         url: 'https://youtube.com/watch?v=two',
         title: 'Two',
       );
+      expect(playlist.items.map((item) => item.jobId), [1, 2]);
       playlist.reorder(0, 2);
       playlist.setSessionMinutes(60);
       await playlist.flush();
 
       final restored = controller();
       await restored.load();
-      expect(restored.items.map((item) => item.jobId), [1, 2]);
+      expect(restored.items.map((item) => item.jobId), [2, 1]);
+      restored.add(
+        jobId: 3,
+        url: 'https://youtube.com/watch?v=three',
+        title: 'Three',
+      );
+      expect(restored.items.map((item) => item.jobId), [2, 1, 3]);
       expect(restored.sessionMinutes, 60);
+      await restored.flush();
     });
 
     test('edits and removes entries', () async {
