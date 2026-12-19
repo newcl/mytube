@@ -3879,7 +3879,13 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   @override
   Widget build(BuildContext context) {
     final title = _job.title.isNotEmpty ? _job.title : 'Video #${_job.id}';
-    if (widget.minimized) return _buildMiniPlayer(title);
+    if (widget.minimized) {
+      // Keep the native video view mounted while iOS owns playback in PiP.
+      return Offstage(
+        offstage: _systemPipActive,
+        child: _buildMiniPlayer(title),
+      );
+    }
     if (_recovering) {
       return Scaffold(
         backgroundColor: Colors.black,
